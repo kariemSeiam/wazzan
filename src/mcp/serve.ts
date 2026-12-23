@@ -11,6 +11,7 @@ import type { ToolDef } from "./define-tool";
 import {
 	authenticate,
 	handleOAuthRoute,
+	type Principal,
 	profiles,
 	wwwAuthenticate,
 } from "./oauth";
@@ -24,7 +25,8 @@ export type TransportConfig =
 export type ServeConfig = {
 	name: string;
 	version: string;
-	tools: Array<ToolDef<any>>;
+	/** A function gets the principal of each session, so tools can act for that agent. */
+	tools: Array<ToolDef<any>> | ((principal: Principal) => Array<ToolDef<any>>);
 	/** When false, tools with `mutation: true` are not registered. */
 	allowWrites: boolean;
 	transport?: TransportConfig;
@@ -33,6 +35,11 @@ export type ServeConfig = {
 	/** Called once per new MCP session. */
 	onSession?: (principal: string) => void;
 };
+
+const MASTER: Principal = { kind: "master" };
+const toolsFor = (cfg: ServeConfig, principal: Principal = MASTER) =>
+	typeof cfg.tools === "function" ? cfg.tools(principal) : cfg.tools;
+const nameOf = (p: Principal) => (p.kind === "profile" ? p.label : "master");
 
 // ── Env helpers ────────────────────────────────────────────────────────────────
 
@@ -124,7 +131,7 @@ function resolveIssuer(req: IncomingMessage): string {
 
 function registerTools(
 	server: McpServer,
-	tools: ServeConfig["tools"],
+	tools: Array<ToolDef<any>>,
 	allowWrites: boolean,
 ) {
 	let registered = 0;
@@ -151,7 +158,8 @@ function registerTools(
 
 // ── HTTP server ────────────────────────────────────────────────────────────────
 
-function createMcpServer(cfg: ServeConfig, principal = "master"): McpServer {
+function createMcpServer(cfg: ServeConfig, who: Principal): McpServer {
+	const principal = nameOf(who);
 	const srv = new McpServer(
 		{ name: cfg.name, version: cfg.version },
 		{ capabilities: {}, instructions: cfg.instructions },
@@ -159,7 +167,7 @@ function createMcpServer(cfg: ServeConfig, principal = "master"): McpServer {
 	cfg.onSession?.(principal);
 	const { registered, skipped } = registerTools(
 		srv,
-		cfg.tools,
+		toolsFor(cfg, who),
 		cfg.allowWrites,
 	);
 	process.stderr.write(
@@ -171,7 +179,7 @@ function createMcpServer(cfg: ServeConfig, principal = "master"): McpServer {
 async function startHttp(port: number, mcpPath: string, cfg: ServeConfig) {
 	const sessions = new Map<
 		string,
-		{ transport: StreamableHTTPServerTransport }
+		{ transport: StreamableHTTPServerTransport; owner: string }
 	>();
 	const startedAt = Date.now();
 	const serverName = process.env.MCP_SERVER_NAME ?? cfg.name;
@@ -213,7 +221,7 @@ async function startHttp(port: number, mcpPath: string, cfg: ServeConfig) {
 }
 
 type HandlerCtx = {
-	sessions: Map<string, { transport: StreamableHTTPServerTransport }>;
+	sessions: Map<string, { transport: StreamableHTTPServerTransport; owner: string }>;
 	startedAt: number;
 	mcpPath: string;
 	cfg: ServeConfig;
@@ -242,7 +250,7 @@ async function handleRequest(
 
 	// ── Health check ──────────────────────────────────────────────────────────
 	if (pathname === "/health" && method === "GET") {
-		const visible = cfg.tools.filter((t) => !t.mutation || cfg.allowWrites);
+		const visible = toolsFor(cfg).filter((t) => !t.mutation || cfg.allowWrites);
 		sendJson(res, 200, {
 			status: "ok",
 			name: cfg.name,
@@ -257,7 +265,7 @@ async function handleRequest(
 
 	// ── Tool catalog (JSON) ───────────────────────────────────────────────────
 	if (pathname === "/tools" && method === "GET") {
-		const visible = cfg.tools.filter((t) => !t.mutation || cfg.allowWrites);
+		const visible = toolsFor(cfg).filter((t) => !t.mutation || cfg.allowWrites);
 		sendJson(res, 200, {
 			server: cfg.name,
 			version: cfg.version,
@@ -276,7 +284,7 @@ async function handleRequest(
 	// ── LLMs.txt (machine-readable discovery) ────────────────────────────────
 	if (pathname === "/llms.txt" && method === "GET") {
 		const issuer = resolveIssuer(req);
-		const visible = cfg.tools.filter((t) => !t.mutation || cfg.allowWrites);
+		const visible = toolsFor(cfg).filter((t) => !t.mutation || cfg.allowWrites);
 		const toolDocs = visible
 			.map((t) => `### ${t.name}\n\n${t.description}`)
 			.join("\n\n---\n\n");
@@ -337,25 +345,26 @@ async function handleRequest(
 		const sessionId =
 			(req.headers["mcp-session-id"] as string | undefined) ?? undefined;
 		let sessionData = sessionId ? sessions.get(sessionId) : undefined;
+		if (sessionData && sessionData.owner !== nameOf(principal)) {
+			sendJson(res, 403, { error: "forbidden", error_description: "this session belongs to another agent" });
+			return;
+		}
 
 		if (!sessionData) {
 			// Each HTTP session gets its own McpServer instance
 			// (McpServer/Protocol only supports one transport connection)
-			const mcpServer = createMcpServer(
-				cfg,
-				principal.kind === "profile" ? principal.label : "master",
-			);
+			const mcpServer = createMcpServer(cfg, principal);
 			const transport = new StreamableHTTPServerTransport({
 				sessionIdGenerator: () => randomUUID(),
 				onsessioninitialized: (id: string) => {
-					sessions.set(id, { transport });
+					sessions.set(id, { transport, owner: nameOf(principal) });
 				},
 			});
 			transport.onclose = () => {
 				if (transport.sessionId) sessions.delete(transport.sessionId);
 			};
 			await mcpServer.connect(transport);
-			sessionData = { transport };
+			sessionData = { transport, owner: nameOf(principal) };
 		}
 
 		await sessionData.transport.handleRequest(req, res);
@@ -391,7 +400,7 @@ export async function serveMcp(cfg: ServeConfig): Promise<void> {
 		);
 		const { registered, skipped } = registerTools(
 			server,
-			cfg.tools,
+			toolsFor(cfg),
 			cfg.allowWrites,
 		);
 		process.stderr.write(

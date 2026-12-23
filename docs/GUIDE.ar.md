@@ -78,6 +78,21 @@ wazzan connect my-agent
 
 الـ agent بيشوف أربع أدوات: `take` و `run` و `note` و `deliver`.
 
+### أكتر من agent، ولكل واحد مشاريعه
+
+كل agent له اسم وكود لوحده. الاسم بيتكتب في تاريخ كل شغلانة لمسها (`wazzan show` بيطبعه)، والـ agent اللي خد الشغلانة هو بس اللي يقدر يستخدم الـ lease بتاعها. والـ session بتاعة الـ agent محدش غيره يستخدمها.
+
+من غير تحديد، الـ agent بياخد شغل من كل المشاريع. علشان تحصره في مشاريع معينة:
+
+```bash
+wazzan connect my-agent --projects shop,bank   # المشاريع دي بس
+wazzan connect my-agent                        # كود جديد، ونفس المشاريع
+wazzan connect my-agent --projects '*'         # كل المشاريع تاني
+wazzan disconnect my-agent                     # شيل الـ agent
+```
+
+لو عملت `connect` تاني بيطلع كود جديد والكود القديم بيبطل. القايمة بتتقري من جديد مع كل نداء، فمفيش restart، ولو الـ agent خسر مشروع مايقدرش يكمّل شغلانة فيه. ولو قايمة `projects` في `access.json` باظت (مش قايمة أسماء مش فاضية) الـ agent ده بيترفض خالص، ومبياخدش صلاحية أكتر. أمر `disconnect` بيشيل الـ agent وكوده والـ tokens بتاعته. و`master` هو اسم مفتاح السيرفر، فماينفعش تستخدمه.
+
 ## راجع الشغل
 
 ```bash

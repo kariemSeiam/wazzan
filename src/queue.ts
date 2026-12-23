@@ -36,10 +36,15 @@ export type Spec = {
 type Row = {
 	id: string; title: string; project: string; kind: "build" | "study"; spec: string; state: string;
 	base_sha: string | null; lease: string | null; lease_until: number | null; attempts: number; rounds: number;
-	delivery: string | null; checks: string | null;
+	delivery: string | null; checks: string | null; agent: string | null;
 };
+/** Who is calling. `projects` is read on every call, so a change takes effect at once; undefined = every project. */
+export type Agent = { name: string; projects: () => string[] | undefined };
 export type Delivery = { job: string; lease: string; summary: string; not_verified: string; evidence: string[]; commit?: string };
 export type CheckResult = { cmd: string } & RunResult;
+
+/** The agent a caller is when it does not say: the server key itself, with all projects. */
+const MASTER: Agent = { name: "master", projects: () => undefined };
 
 /** A rule said no. The message is written for the caller to act on. */
 export class Refused extends Error {}
@@ -80,6 +85,8 @@ export class Queue {
 		this.db = new Database(join(home, "queue.db"));
 		this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000;");
 		this.db.exec(SCHEMA);
+		// A home made before agents had names has no such column. Its jobs keep working.
+		if (!this.db.query<{ name: string }, []>("PRAGMA table_info(jobs)").all().some((c) => c.name === "agent")) this.db.exec("ALTER TABLE jobs ADD COLUMN agent TEXT");
 	}
 
 	private log(job: string, who: "owner" | "agent" | "system", kind: string, data: Record<string, unknown> = {}): void {
@@ -191,7 +198,8 @@ export class Queue {
 
 	// ── agent ──────────────────────────────────────────────────────────────────
 
-	take(): string {
+	take(agent: Agent = MASTER): string {
+		const mine = agent.projects();
 		const id = this.db.transaction(() => {
 			const now = Date.now();
 			for (const r of this.db.query<Row, [number]>("SELECT * FROM jobs WHERE state='claimed' AND lease_until<?").all(now)) {
@@ -199,11 +207,13 @@ export class Queue {
 				this.set(r.id, { state, lease: null, lease_until: null });
 				this.log(r.id, "system", "lease.expired", { attempts: r.attempts, state });
 			}
-			const next = this.db.query<Row, []>(
-				"SELECT * FROM jobs WHERE state IN('changes','queued') ORDER BY state='changes' DESC, priority DESC, created, rowid LIMIT 1").get();
+			if (mine && mine.length === 0) return null;
+			const only = mine ? ` AND project IN(${mine.map(() => "?").join(",")})` : "";
+			const next = this.db.query<Row, string[]>(
+				`SELECT * FROM jobs WHERE state IN('changes','queued')${only} ORDER BY state='changes' DESC, priority DESC, created, rowid LIMIT 1`).get(...(mine ?? []));
 			if (!next) return null;
-			this.set(next.id, { state: "claimed", lease: randomBytes(8).toString("hex"), lease_until: now + LEASE_MS, attempts: next.attempts + 1 });
-			this.log(next.id, "agent", "take", { attempt: next.attempts + 1 });
+			this.set(next.id, { state: "claimed", lease: randomBytes(8).toString("hex"), lease_until: now + LEASE_MS, attempts: next.attempts + 1, agent: agent.name });
+			this.log(next.id, "agent", "take", { attempt: next.attempts + 1, agent: agent.name });
 			return next.id;
 		}).immediate();
 		return id ? this.brief(id) : "EMPTY. No job is waiting. Stop here; do not invent work.";
@@ -232,10 +242,12 @@ export class Queue {
 		return out.join("\n");
 	}
 
-	private held(job: string, lease: string): Row {
+	private held(job: string, lease: string, agent: Agent): Row {
 		const r = this.job(job);
+		const mine = agent.projects();
+		if (mine && !mine.includes(r.project)) throw new Refused(`${job} is in a project this agent no longer has. Stop here.`);
 		if (r.state !== "claimed") throw new Refused(`${job} is "${r.state}", nobody holds it. Take a job first.`);
-		if (r.lease !== lease) throw new Refused("this lease is not the current one: another run holds the job. Stop here.");
+		if (r.lease !== lease || r.agent !== agent.name) throw new Refused("this lease is not the current one: another run holds the job. Stop here.");
 		this.set(job, { lease_until: Date.now() + LEASE_MS });
 		return r;
 	}
@@ -259,34 +271,34 @@ export class Queue {
 		}
 	}
 
-	async exec(job: string, lease: string, command: string, timeoutS = 120): Promise<RunResult> {
-		const r = this.held(job, lease);
+	async exec(job: string, lease: string, command: string, timeoutS = 120, agent: Agent = MASTER): Promise<RunResult> {
+		const r = this.held(job, lease, agent);
 		const result = await this.alone(job, () => this.inBox(r, command, Math.min(Math.max(timeoutS, 1), 600) * 1000));
-		this.log(job, "agent", "exec", { command: command.slice(0, 500), exit: result.exit });
+		this.log(job, "agent", "exec", { command: command.slice(0, 500), exit: result.exit, agent: agent.name });
 		return result;
 	}
 
-	note(job: string, lease: string, note: string): void {
-		this.held(job, lease);
+	note(job: string, lease: string, note: string, agent: Agent = MASTER): void {
+		this.held(job, lease, agent);
 		if (!note.trim()) throw new Refused("the note is empty");
-		this.log(job, "agent", "note", { note: note.trim().slice(0, 1000) });
+		this.log(job, "agent", "note", { note: note.trim().slice(0, 1000), agent: agent.name });
 	}
 
-	deliver(d: Delivery): Promise<string> {
-		return this.alone(d.job, () => this.handIn(d));
+	deliver(d: Delivery, agent: Agent = MASTER): Promise<string> {
+		return this.alone(d.job, () => this.handIn(d, agent));
 	}
 
-	private async handIn(d: Delivery): Promise<string> {
-		const r = this.held(d.job, d.lease);
+	private async handIn(d: Delivery, agent: Agent): Promise<string> {
+		const r = this.held(d.job, d.lease, agent);
 		const missing = await this.inspect(r, d);
 		if (missing.length) {
-			this.log(r.id, "agent", "deliver.refused", { missing });
+			this.log(r.id, "agent", "deliver.refused", { missing, agent: agent.name });
 			throw new Refused(`NOT ACCEPTED YET. Fix these and deliver again:\n${bullets(missing).join("\n")}`);
 		}
-		this.held(d.job, d.lease); // the inspection took time; the lease may have moved
+		this.held(d.job, d.lease, agent); // the inspection took time; the lease may have moved
 		const { lease: _, ...kept } = d;
 		this.set(r.id, { state: "delivered", lease: null, lease_until: null, rounds: r.rounds + 1, delivery: JSON.stringify(kept), checks: null });
-		this.log(r.id, "agent", "deliver", kept);
+		this.log(r.id, "agent", "deliver", { ...kept, agent: agent.name });
 		if (this.options.autoCheck !== false) this.check(r.id).catch((e) => this.log(r.id, "system", "checks.error", { error: String(e).slice(0, 500) }));
 		return `DELIVERED ${r.id}. The checks run now, then the owner reviews. If it comes back, take will return it with the reason.`;
 	}

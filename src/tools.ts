@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { defineTool, type ToolDef } from "./mcp/define-tool";
 import { type McpTextContent, text } from "./mcp/helpers";
-import { type Queue, Refused } from "./queue";
+import { type Agent, type Queue, Refused } from "./queue";
 
 export const INSTRUCTIONS = [
 	"This server is a work queue on the owner's machine.",
@@ -23,13 +23,13 @@ const answer = async (work: () => Promise<string> | string): Promise<McpTextCont
 
 const hold = { job: z.string().describe("job id from take"), lease: z.string().describe("lease from take") };
 
-export function makeTools(queue: Queue): ToolDef<any>[] {
+export function makeTools(queue: Queue, agent: Agent): ToolDef<any>[] {
 	return [
 		defineTool({
 			name: "take",
 			description: "Take the next job. Returns one complete brief with a lease, or EMPTY. On EMPTY, stop.",
 			mutation: true,
-			handler: () => answer(() => queue.take()),
+			handler: () => answer(() => queue.take(agent)),
 		}),
 		defineTool({
 			name: "run",
@@ -39,7 +39,7 @@ export function makeTools(queue: Queue): ToolDef<any>[] {
 			schema: { ...hold, command: z.string(), timeout_s: z.number().int().min(1).max(600).optional().describe("default 120") },
 			mutation: true,
 			handler: (a) => answer(async () => {
-				const r = await queue.exec(a.job, a.lease, a.command, a.timeout_s);
+				const r = await queue.exec(a.job, a.lease, a.command, a.timeout_s, agent);
 				return `exit ${r.exit} in ${r.ms} ms\n${r.output}`;
 			}),
 		}),
@@ -49,7 +49,7 @@ export function makeTools(queue: Queue): ToolDef<any>[] {
 			schema: { ...hold, note: z.string() },
 			mutation: true,
 			handler: (a) => answer(() => {
-				queue.note(a.job, a.lease, a.note);
+				queue.note(a.job, a.lease, a.note, agent);
 				return "Noted.";
 			}),
 		}),
@@ -64,7 +64,7 @@ export function makeTools(queue: Queue): ToolDef<any>[] {
 				commit: z.string().optional().describe("build jobs: the full id of the last commit in /job/work"),
 			},
 			mutation: true,
-			handler: (a) => answer(() => queue.deliver(a)),
+			handler: (a) => answer(() => queue.deliver(a, agent)),
 		}),
 	];
 }

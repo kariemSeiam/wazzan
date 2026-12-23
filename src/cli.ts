@@ -4,16 +4,18 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { generateAccessCode, hashCode } from "./mcp/oauth";
-import { serveMcp } from "./mcp/serve";
+import { generateAccessCode, hashCode, profiles } from "./mcp/oauth";
 import { type CheckResult, Queue, Refused, type Spec } from "./queue";
 import { LIMITS, sandboxProblem } from "./sandbox";
-import { INSTRUCTIONS, makeTools } from "./tools";
 
 const HELP = `wazzan: agents take the work, your machine checks it
 
   wazzan init                          create the home directory and its key
-  wazzan connect <name>                print an access code for one agent (shown once)
+  wazzan connect <name> [--projects a,b]
+                                       print a new access code for one agent (shown once).
+                                       --projects limits it to those projects; * opens all.
+                                       Without the flag an agent that exists keeps its projects.
+  wazzan disconnect <name>             remove the agent: its code and tokens stop working
   wazzan serve [--url <public https>]  serve the queue on 127.0.0.1 (--port, default 3737)
   wazzan add <job.json>                queue a job
   wazzan list
@@ -53,6 +55,24 @@ function size(name: string, fallback: number): number {
 	if (!/^[1-9]\d*$/.test(raw)) throw new Refused(`${name} is a whole number above 0`);
 	return Number(raw);
 }
+type Access = { profiles: Record<string, { hash: string; projects?: unknown; [k: string]: unknown }> };
+const validProjects = (x: unknown): x is string[] => Array.isArray(x) && x.every((p) => typeof p === "string" && p.trim() !== "");
+function readAccess(): Access {
+	const access = JSON.parse(readFileSync(accessFile, "utf8")) as Access;
+	if (!access.profiles || typeof access.profiles !== "object") throw new Refused(`${accessFile} has no "profiles"`);
+	return access;
+}
+function writeAccess(access: Access): void {
+	writeFileSync(accessFile, `${JSON.stringify(access, null, 2)}\n`, { mode: 0o600 });
+}
+const agentOf = (data: string): string => {
+	try {
+		const a = JSON.parse(data).agent;
+		return typeof a === "string" ? plain(a) : "";
+	} catch {
+		return "";
+	}
+};
 /** Agent text goes to the owner's terminal, so it may not move the cursor or hide lines. */
 const plain = (s: string) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "\ufffd");
 
@@ -70,12 +90,37 @@ async function main([command, ...args]: string[]): Promise<void> {
 		case "connect": {
 			openQueue();
 			const name = need(args[0], "a name for the agent");
+			if (name === "master") throw new Refused('"master" is the name of the server key. Pick another name.');
 			if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(name)) throw new Refused("the name is lowercase letters, digits, - and _");
-			const access = JSON.parse(readFileSync(accessFile, "utf8")) as { profiles: Record<string, { hash: string }> };
+			let projects: string[] | undefined | null = null; // null: the flag was not given
+			if (args.includes("--projects")) {
+				const raw = need(flag(args, "--projects"), "the projects after --projects (a,b or *)");
+				const list = raw.split(",").map((x) => x.trim()).filter(Boolean);
+				if (list.length === 0) throw new Refused("--projects needs at least one project name, or * for all");
+				if (list.includes("*") && list.length > 1) throw new Refused("* opens all projects and stands alone");
+				projects = list[0] === "*" ? undefined : list;
+			}
+			const access = readAccess();
+			const old = access.profiles[name];
+			if (projects === null && old && old.projects !== undefined && !validProjects(old.projects))
+				throw new Refused(`${name} has a damaged projects list. Say what it gets: --projects a,b or --projects *`);
 			const code = generateAccessCode();
-			access.profiles[name] = { hash: hashCode(code) };
-			writeFileSync(accessFile, `${JSON.stringify(access, null, 2)}\n`, { mode: 0o600 });
+			const { projects: kept, ...rest } = old ?? {};
+			const next = (projects === null ? kept : projects) as string[] | undefined;
+			access.profiles[name] = { ...rest, hash: hashCode(code), ...(next === undefined ? {} : { projects: next }) };
+			writeAccess(access);
 			console.log(`Access code for ${name} (shown once): ${code}`);
+			console.log(next === undefined ? `${name} sees all projects.` : `${name} sees only: ${next.join(", ")}`);
+			return;
+		}
+		case "disconnect": {
+			openQueue();
+			const name = need(args[0], "the name of the agent");
+			const access = readAccess();
+			if (!Object.hasOwn(access.profiles, name)) throw new Refused(`no agent called ${name}`);
+			delete access.profiles[name];
+			writeAccess(access);
+			console.log(`${name} is disconnected. Its code and its tokens no longer work.`);
 			return;
 		}
 		case "serve": {
@@ -87,8 +132,13 @@ async function main([command, ...args]: string[]): Promise<void> {
 			process.env.MCP_ACCESS_FILE = accessFile;
 			process.env.MCP_ISSUER = flag(args, "--url") ?? `http://127.0.0.1:${port}`;
 			for (const c of queue.resume()) c.catch((e) => process.stderr.write(`[queue] ${e}\n`));
+			// Loaded only here: the MCP packages are slow to start and no other command needs them.
+			const [{ serveMcp }, { INSTRUCTIONS, makeTools }] = await Promise.all([import("./mcp/serve"), import("./tools")]);
 			await serveMcp({
-				name: "wazzan", version: "0.0.0", instructions: INSTRUCTIONS, tools: makeTools(queue),
+				name: "wazzan", version: "0.0.0", instructions: INSTRUCTIONS, tools: (principal) => makeTools(queue, principal.kind === "master"
+					? { name: "master", projects: () => undefined }
+					: { name: principal.label, projects: () => profiles.get(principal.label)?.projects }),
+				
 				allowWrites: true, transport: { kind: "http", port, path: "/mcp" },
 			});
 			return;
@@ -102,7 +152,7 @@ async function main([command, ...args]: string[]): Promise<void> {
 		case "show": {
 			const queue = openQueue();
 			const r = queue.job(need(args[0], "the job id"));
-			console.log(`${r.id}  ${r.state}  round ${r.rounds}\n${r.title}\nfiles: ${queue.box(r.id)}`);
+			console.log(`${r.id}  ${r.state}  round ${r.rounds}${r.agent ? `  taken by ${plain(r.agent)}` : ""}\n${r.title}\nfiles: ${queue.box(r.id)}`);
 			if (r.delivery) {
 				const d = JSON.parse(r.delivery);
 				console.log(plain(`\nThe agent says: ${d.summary}\nNot verified: ${d.not_verified}${d.commit ? `\nCommit: ${d.commit}` : ""}`));
@@ -110,7 +160,7 @@ async function main([command, ...args]: string[]): Promise<void> {
 			for (const c of (r.checks ? JSON.parse(r.checks) : []) as CheckResult[]) console.log(`\n${c.exit === 0 ? "PASS" : "FAIL"} (${c.exit})  ${c.cmd}\n${plain(c.output.trimEnd())}`);
 			console.log("\nHistory");
 			for (const e of queue.db.query<{ ts: number; who: string; kind: string; data: string }, [string]>("SELECT * FROM events WHERE job=? ORDER BY seq").all(r.id))
-				console.log(`${new Date(e.ts).toISOString().slice(0, 19)}  ${e.who.padEnd(6)}  ${e.kind}  ${plain(e.data.slice(0, 200))}`);
+				console.log(`${new Date(e.ts).toISOString().slice(0, 19)}  ${(e.who === "agent" && agentOf(e.data) ? `agent ${agentOf(e.data)}` : e.who).padEnd(14)}  ${e.kind}  ${plain(e.data.slice(0, 200))}`);
 			return;
 		}
 		case "diff":

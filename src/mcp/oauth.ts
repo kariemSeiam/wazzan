@@ -182,7 +182,8 @@ export function hashCode(raw: string): string {
 	return createHash("sha256").update(normalizeCode(raw)).digest("hex");
 }
 
-export type Profile = { label: string; hash: string; note?: string };
+/** `projects` absent = every project. Present = only these. */
+export type Profile = { label: string; hash: string; note?: string; projects?: string[] };
 
 const LABEL_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const HASH_RE = /^[0-9a-f]{64}$/;
@@ -194,7 +195,8 @@ export function codeId(hash: string): string {
 
 /**
  * Profiles live in a JSON file: {"profiles": {"<label>": {"hash": "<sha256>",
- * "note": "..."}}}. Re-read whenever the file changes, so adding or revoking a
+ * "note": "...", "projects": ["a", "b"]}}}. A
+ * projects list that is not an array of non-empty strings makes the profile invalid. Re-read whenever the file changes, so adding or revoking a
  * person needs no restart. Missing or unreadable file = no profiles = closed.
  */
 export class ProfileStore {
@@ -221,15 +223,18 @@ export class ProfileStore {
 		if (stamp === "missing") return;
 		try {
 			const raw = JSON.parse(readFileSync(path, "utf8")) as {
-				profiles?: Record<string, { hash?: unknown; note?: unknown }>;
+				profiles?: Record<string, { hash?: unknown; note?: unknown; projects?: unknown }>;
 			};
 			for (const [label, v] of Object.entries(raw.profiles ?? {})) {
 				if (!LABEL_RE.test(label)) continue;
 				if (typeof v?.hash !== "string" || !HASH_RE.test(v.hash)) continue;
+				const list = v.projects;
+				if (list !== undefined && !(Array.isArray(list) && list.every((x) => typeof x === "string" && x.trim() !== ""))) continue;
 				this.byLabel.set(label, {
 					label,
 					hash: v.hash,
 					note: typeof v.note === "string" ? v.note : undefined,
+					...(list === undefined ? {} : { projects: [...(list as string[])] }),
 				});
 			}
 		} catch (e) {
