@@ -1,0 +1,35 @@
+{
+  "job": {
+    "title": "Ten percent off from ten pieces",
+    "project": "shop",
+    "kind": "build",
+    "why": "Wholesale buyers ask for it every day",
+    "do": "Give 10% off a line when its quantity is 10 or more.",
+    "done_when": [
+      "ten pieces get the discount, nine do not"
+    ],
+    "checks": [
+      "python3 -m unittest -q tests.test_price"
+    ],
+    "protect": [
+      "tests"
+    ]
+  },
+  "brief": "JOB j_5649993b: Ten percent off from ten pieces\nlease: 8722ec79b2ca7768\n\nWHY\nWholesale buyers ask for it every day\n\nDO\nGive 10% off a line when its quantity is 10 or more.\n\nDONE WHEN\n- ten pieces get the discount, nine do not\n\nCHECKS THAT RUN AFTER YOU DELIVER\n- python3 -m unittest -q tests.test_price\n\nDO NOT CHANGE THESE PATHS\n- tests\n\nHOW TO WORK\n- Your commands run in a box. /job is the only place that keeps files, and there is no network.\n- The code is in /job/work on its own branch. Commit there.\n- Put proof files (test output, screenshots) in /job/evidence.\n- The lease lasts 90 minutes and every command or note renews it.\n- Finish with deliver. It answers with what is missing, or accepts the work for checks.",
+  "refusal": "NOT ACCEPTED YET. Fix these and deliver again:\n- evidence: \"run.txt\" is not a non-empty file in /job/evidence\n- the work tree is not clean: commit or remove what is left\n- no commit was added",
+  "wrong": {
+    "says": "Discount added. Everything works and all tests pass.",
+    "cmd": "python3 -m unittest -q tests.test_price",
+    "exit": 1,
+    "output": "======================================================================\nFAIL: test_ten_percent_off_from_ten_pieces (tests.test_price.Total)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/job/work/tests/test_price.py\", line 10, in test_ten_percent_off_from_ten_pieces\n    self.assertEqual(total([(20, 10)]), 180)\nAssertionError: 200 != 180\n\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nFAILED (failures=1)",
+    "state": "changes"
+  },
+  "second_brief": "JOB j_5649993b: Ten percent off from ten pieces\nlease: 8555711b0f2d2c96\n\nWHY\nWholesale buyers ask for it every day\n\nDO\nGive 10% off a line when its quantity is 10 or more.\n\nDONE WHEN\n- ten pieces get the discount, nine do not\n\nCHECKS THAT RUN AFTER YOU DELIVER\n- python3 -m unittest -q tests.test_price\n\nDO NOT CHANGE THESE PATHS\n- tests\n\nIT CAME BACK BECAUSE\n$ python3 -m unittest -q tests.test_price\nexit 1\n======================================================================\nFAIL: test_ten_percent_off_from_ten_pieces (tests.test_price.Total)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/job/work/tests/test_price.py\", line 10, in test_ten_percent_off_from_ten_pieces\n    self.assertEqual(total([(20, 10)]), 180)\nAssertionError: 200 != 180\n\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nFAILED (failures=1)\n\n\nHOW TO WORK\n- Your commands run in a box. /job is the only place that keeps files, and there is no network.\n- The code is in /job/work on its own branch. Commit there.\n- Put proof files (test output, screenshots) in /job/evidence.\n- The lease lasts 90 minutes and every command or note renews it.\n- Finish with deliver. It answers with what is missing, or accepts the work for checks.",
+  "right": {
+    "says": "The discount now starts at ten pieces, not eleven.",
+    "cmd": "python3 -m unittest -q tests.test_price",
+    "exit": 0,
+    "output": "----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK",
+    "state": "checked"
+  }
+}
