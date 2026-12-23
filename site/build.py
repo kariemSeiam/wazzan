@@ -259,6 +259,9 @@ def main() -> None:
     for lang, t in T.items():
         page(lang, t["home"], t["title"], home(lang), live, css)
         page(lang, t["guide"], t["guide_title"], f'<article class="wrap guide">{markdown(guides[lang].read_text())}</article>', live, css)
+    page("en", "/404/", "Page not found", f'<section class="wrap guide"><h1>This page is not here</h1><p><a href="/">{NAME} home</a></p><p lang="ar" dir="rtl"><a href="/ar/">الصفحة دي مش موجودة. ارجع للرئيسية</a></p></section>', False, css)
+    (DIST / "404/index.html").rename(DIST / "404.html")
+    (DIST / "404").rmdir()
     urls = [T[l][k] for l in T for k in ("home", "guide")]
     (DIST / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {HOST}/sitemap.xml\n" if live else "User-agent: *\nDisallow: /\n")
     (DIST / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'

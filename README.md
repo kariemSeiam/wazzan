@@ -2,6 +2,8 @@
 
 **Agents take the work. Your machine checks it.**
 
+[Site](https://wazzan.kariem.dev) · [الدليل بالعربي](https://wazzan.kariem.dev/ar/guide/)
+
 Give a job to an agent that lives in the cloud. It works inside a sealed box on your machine, and your own checks decide whether the work passes.
 
 > [!NOTE]
