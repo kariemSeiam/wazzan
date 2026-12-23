@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { generateAccessCode, hashCode } from "./mcp/oauth";
 import { serveMcp } from "./mcp/serve";
 import { type CheckResult, Queue, Refused, type Spec } from "./queue";
-import { sandboxAvailable } from "./sandbox";
+import { LIMITS, sandboxProblem } from "./sandbox";
 import { INSTRUCTIONS, makeTools } from "./tools";
 
 const HELP = `wazzan: agents take the work, your machine checks it
@@ -18,7 +18,9 @@ const HELP = `wazzan: agents take the work, your machine checks it
   wazzan add <job.json>                queue a job
   wazzan list
   wazzan show <id>                     the delivery, the check results and the history
+  wazzan diff <id>                      what the delivered commit changes
   wazzan review <id> accept|changes|reject "<why>" [--lesson "<rule>"]
+  wazzan fetch <id>                     bring accepted work into your repository as branch job/<id>
 
 Home: $WAZZAN_HOME, default ~/.wazzan`;
 
@@ -36,8 +38,23 @@ function need(value: string | undefined, what: string): string {
 }
 function openQueue(): Queue {
 	if (!existsSync(keyFile)) throw new Refused(`no queue in ${home}. Run: wazzan init`);
-	return new Queue(home, { toolchains: (process.env.WAZZAN_TOOLCHAINS ?? "").split(":").filter(Boolean) });
+	return new Queue(home, {
+		toolchains: (process.env.WAZZAN_TOOLCHAINS ?? "").split(":").filter(Boolean),
+		limits: {
+			memoryMb: size("WAZZAN_MEMORY_MB", LIMITS.memoryMb),
+			processes: size("WAZZAN_PROCESSES", LIMITS.processes),
+			diskFloorMb: size("WAZZAN_DISK_FLOOR_MB", LIMITS.diskFloorMb),
+		},
+	});
 }
+function size(name: string, fallback: number): number {
+	const raw = process.env[name];
+	if (raw === undefined) return fallback;
+	if (!/^[1-9]\d*$/.test(raw)) throw new Refused(`${name} is a whole number above 0`);
+	return Number(raw);
+}
+/** Agent text goes to the owner's terminal, so it may not move the cursor or hide lines. */
+const plain = (s: string) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "\ufffd");
 
 async function main([command, ...args]: string[]): Promise<void> {
 	switch (command) {
@@ -47,7 +64,7 @@ async function main([command, ...args]: string[]): Promise<void> {
 			writeFileSync(keyFile, randomBytes(32).toString("hex"), { mode: 0o600 });
 			writeFileSync(accessFile, '{"profiles":{}}\n', { mode: 0o600 });
 			console.log(`Created ${home}`);
-			if (!sandboxAvailable()) console.log("bubblewrap (bwrap) is missing. Install it before you serve: agent work does not run without it.");
+			if (sandboxProblem()) console.log(`Fix this before you serve: ${sandboxProblem()}`);
 			return;
 		}
 		case "connect": {
@@ -62,7 +79,8 @@ async function main([command, ...args]: string[]): Promise<void> {
 			return;
 		}
 		case "serve": {
-			if (!sandboxAvailable()) throw new Refused("bubblewrap (bwrap) is not installed; agent work does not run without it");
+			const problem = sandboxProblem();
+			if (problem) throw new Refused(problem);
 			const queue = openQueue();
 			const port = Number(flag(args, "--port") ?? 3737);
 			process.env.MCP_API_KEY = readFileSync(keyFile, "utf8").trim();
@@ -87,12 +105,20 @@ async function main([command, ...args]: string[]): Promise<void> {
 			console.log(`${r.id}  ${r.state}  round ${r.rounds}\n${r.title}\nfiles: ${queue.box(r.id)}`);
 			if (r.delivery) {
 				const d = JSON.parse(r.delivery);
-				console.log(`\nThe agent says: ${d.summary}\nNot verified: ${d.not_verified}${d.commit ? `\nCommit: ${d.commit}` : ""}`);
+				console.log(plain(`\nThe agent says: ${d.summary}\nNot verified: ${d.not_verified}${d.commit ? `\nCommit: ${d.commit}` : ""}`));
 			}
-			for (const c of (r.checks ? JSON.parse(r.checks) : []) as CheckResult[]) console.log(`\n${c.exit === 0 ? "PASS" : "FAIL"} (${c.exit})  ${c.cmd}\n${c.output.trimEnd()}`);
+			for (const c of (r.checks ? JSON.parse(r.checks) : []) as CheckResult[]) console.log(`\n${c.exit === 0 ? "PASS" : "FAIL"} (${c.exit})  ${c.cmd}\n${plain(c.output.trimEnd())}`);
 			console.log("\nHistory");
 			for (const e of queue.db.query<{ ts: number; who: string; kind: string; data: string }, [string]>("SELECT * FROM events WHERE job=? ORDER BY seq").all(r.id))
-				console.log(`${new Date(e.ts).toISOString().slice(0, 19)}  ${e.who.padEnd(6)}  ${e.kind}  ${e.data.slice(0, 200)}`);
+				console.log(`${new Date(e.ts).toISOString().slice(0, 19)}  ${e.who.padEnd(6)}  ${e.kind}  ${plain(e.data.slice(0, 200))}`);
+			return;
+		}
+		case "diff":
+			console.log(plain(await openQueue().diff(need(args[0], "the job id"))));
+			return;
+		case "fetch": {
+			const branch = await openQueue().fetch(need(args[0], "the job id"));
+			console.log(`Branch ${branch} is in your repository. Merge it when you are ready.`);
 			return;
 		}
 		case "review": {

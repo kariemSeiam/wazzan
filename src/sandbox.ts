@@ -2,7 +2,7 @@
  * Every command that touches agent-written files runs here, git included: a repository the agent
  * controls can make plain `git status` execute code through its own config.
  */
-import { existsSync, lstatSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, statfsSync } from "node:fs";
 
 export type Mount = { host: string; guest: string; write?: boolean };
 export type RunOptions = {
@@ -14,11 +14,33 @@ export type RunOptions = {
 	/** Host directories with extra toolchains: mounted read-only, their `bin` added to PATH. */
 	toolchains?: string[];
 	maxOutput?: number;
+	limits?: Partial<Limits>;
 };
-export type RunResult = { exit: number | "timeout"; output: string; ms: number };
+/** Memory includes /tmp. The disk floor is the free space the host keeps: under it the command is killed. */
+export type Limits = { memoryMb: number; processes: number; diskFloorMb: number };
+export const LIMITS: Limits = { memoryMb: 2048, processes: 512, diskFloorMb: 2048 };
+export type RunResult = { exit: number | "timeout" | "killed"; output: string; ms: number };
 
-export function sandboxAvailable(): boolean {
-	return Bun.which("bwrap") !== null;
+let probed: string | null | undefined;
+
+/** Why the box cannot run here, or null. It runs a real command, because a present binary can still be blocked. */
+export function sandboxProblem(): string | null {
+	if (probed !== undefined) return probed;
+	const missing = ["bwrap", "systemd-run"].filter((x) => !Bun.which(x));
+	if (missing.length) return (probed = `${missing.join(" and ")} not found. Agent work does not run without a box and its limits.`);
+	const r = Bun.spawnSync([...limitArgs(LIMITS), ...sandboxArgs("true", { mounts: [], cwd: "/" })], { stdin: "ignore" });
+	return (probed = r.exitCode === 0 ? null : `the box does not start on this machine: ${(r.stderr.toString() + r.stdout.toString()).trim().slice(0, 400)}`);
+}
+
+/** A cgroup around the whole box, so the limits hold for everything the command starts. */
+function limitArgs(l: Limits): string[] {
+	return ["systemd-run", ...(process.getuid?.() === 0 ? [] : ["--user"]), "--scope", "--quiet", "--collect",
+		"-p", `MemoryMax=${l.memoryMb}M`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${l.processes}`, "-p", "CPUWeight=20", "--"];
+}
+
+function freeMb(path: string): number {
+	const s = statfsSync(path);
+	return (s.bavail * s.bsize) / 1024 / 1024;
 }
 
 export function sandboxArgs(command: string, o: RunOptions): string[] {
@@ -55,17 +77,33 @@ async function lastChars(stream: ReadableStream<Uint8Array>, max: number): Promi
 }
 
 export async function run(command: string, o: RunOptions): Promise<RunResult> {
-	if (!sandboxAvailable()) throw new Error("bubblewrap (bwrap) is not installed; refusing to run agent work without it");
+	const problem = sandboxProblem();
+	if (problem) throw new Error(problem);
+	const limits = { ...LIMITS, ...o.limits };
+	const writable = o.mounts.filter((m) => m.write).map((m) => m.host);
+	const full = () => writable.some((p) => freeMb(p) < limits.diskFloorMb);
+	if (full()) return { exit: "killed", output: `[not started: the host has less than ${limits.diskFloorMb} MB of free disk]`, ms: 0 };
 	const started = Date.now();
-	const child = Bun.spawn(sandboxArgs(command, o), { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+	const child = Bun.spawn([...limitArgs(limits), ...sandboxArgs(command, o)], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;
 		child.kill("SIGKILL");
 	}, o.timeoutMs ?? 120_000);
+	let diskStop = false;
+	const disk = setInterval(() => {
+		if (diskStop || !full()) return;
+		diskStop = true;
+		child.kill("SIGKILL");
+	}, 250);
 	const max = o.maxOutput ?? 32_000;
 	const [out, setup] = await Promise.all([lastChars(child.stdout, max), lastChars(child.stderr, 2_000)]);
 	const code = await child.exited;
 	clearTimeout(timer);
-	return { exit: timedOut ? "timeout" : code, output: out + setup, ms: Date.now() - started };
+	clearInterval(disk);
+	const ms = Date.now() - started;
+	if (diskStop) return { exit: "killed", output: `${out}\n[killed: the host has less than ${limits.diskFloorMb} MB of free disk]`, ms };
+	if (timedOut) return { exit: "timeout", output: out + setup, ms };
+	const note = code === 137 || code === 143 ? `\n[killed by a signal. The box has ${limits.memoryMb} MB of memory, /tmp included]` : "";
+	return { exit: code, output: out + setup + note, ms };
 }

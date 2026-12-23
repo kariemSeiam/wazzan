@@ -1,5 +1,5 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Queue, Refused, type Spec } from "../src/queue";
@@ -148,6 +148,51 @@ test("code in the agent's git config does not run on the host", async () => {
 	await q.check(job);
 	expect(await Bun.file(mark).exists()).toBe(false);
 	expect(q.job(job).state).toBe("checked");
+});
+
+test("memory and processes stop at their limits, and one command runs at a time", async () => {
+	q = new Queue(join(root, "home"), { autoCheck: false, limits: { memoryMb: 200, processes: 40 } });
+	q.add(spec);
+	const { job, lease } = take();
+	const big = await q.exec(job, lease, "python3 -c 'x=bytearray(400*1024*1024); print(\"GOT IT\")'");
+	expect(big.output).not.toContain("GOT IT");
+	expect((await q.exec(job, lease, "head -c 400M /dev/zero > /tmp/fill && echo GOT IT")).output).not.toContain("GOT IT");
+	const count = "import subprocess\nn=0\ntry:\n  while n<100: subprocess.Popen(['sleep','5']); n+=1\nexcept OSError: pass\nprint('together',n)";
+	const together = Number((await q.exec(job, lease, `python3 -c "${count}"`)).output.match(/together (\d+)/)?.[1]);
+	expect(together).toBeGreaterThan(5);
+	expect(together).toBeLessThan(40);
+	const slow = q.exec(job, lease, "sleep 1");
+	expect(await refusal(q.exec(job, lease, "true"))).toContain("still running");
+	expect(await refusal(hand(job, lease, "a".repeat(40)))).toContain("still running");
+	await slow;
+	expect((await q.exec(job, lease, "true")).exit).toBe(0);
+}, 30_000);
+
+test("a command is killed when it eats the disk the host keeps", async () => {
+	const s = statfsSync(root);
+	const free = Math.floor((s.bavail * s.bsize) / 1024 / 1024);
+	q = new Queue(join(root, "home"), { autoCheck: false, limits: { diskFloorMb: free - 300 } });
+	q.add(spec);
+	const { job, lease } = take();
+	const r = await q.exec(job, lease, "for i in $(seq 100); do head -c 20M /dev/zero > /job/fill$i; sleep 0.1; done", 30);
+	expect(r.exit).toBe("killed");
+	expect(r.output).toContain("free disk");
+}, 60_000);
+
+test("accepted work reaches the owner's repository as a branch, and only then", async () => {
+	q.add(spec);
+	const { job, lease } = take();
+	const commit = await work(job, lease, "echo right > answer.txt");
+	await hand(job, lease, commit);
+	await q.check(job);
+	expect(await q.diff(job)).toContain("+right");
+	expect(await refusal(q.fetch(job))).toContain("Only accepted work");
+	q.review(job, "accept", "read the diff");
+	const before = sh(join(root, "repo"), "git rev-parse main");
+	expect(await q.fetch(job)).toBe(`job/${job}`);
+	expect(sh(join(root, "repo"), `git rev-parse job/${job}`)).toBe(commit);
+	expect(sh(join(root, "repo"), "git rev-parse main")).toBe(before);
+	expect(sh(join(root, "repo"), "git status --porcelain")).toBe("");
 });
 
 test("history cannot be edited", () => {

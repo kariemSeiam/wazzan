@@ -30,13 +30,12 @@ The job went back with that output in its brief. The second delivery passed, and
 3. **It works in a box** with [bubblewrap](https://github.com/containers/bubblewrap). It sees the job's own copy of your repository, not your home directory, and it has no network unless you open it.
 4. **It delivers.** Uncommitted files, missing evidence or a change to a protected path are refused with a list of what to fix.
 5. **Your checks run** in a second box, on a fresh clone of the delivered commit.
-6. **You review.** A return needs a lesson, and the next brief for that project carries it.
-
-Nothing is merged or pushed for you. An accepted job is a commit on a branch in the job's box, ready to fetch.
+6. **You review.** Read the diff, then accept it or send it back. A return needs a lesson, and the next brief for that project carries it.
+7. **You fetch it.** Accepted work lands in your repository as the branch `job/<id>`. Nothing is merged or pushed for you.
 
 ## Try it
 
-You need Linux, [Bun](https://bun.sh), git and `bwrap`. From a clone of this repository:
+You need Linux with systemd, [Bun](https://bun.sh), git and `bwrap`. From a clone of this repository:
 
 ```bash
 bun install
@@ -84,8 +83,10 @@ The agent sees four tools: `take`, `run`, `note` and `deliver`.
 
 ```bash
 wazzan show j_32f03281
+wazzan diff j_32f03281
 wazzan review j_32f03281 accept "read the diff"
 wazzan review j_32f03281 changes "nine pieces got it too" --lesson "Test both sides of a limit"
+wazzan fetch j_32f03281
 ```
 
 ## Job fields
@@ -105,7 +106,9 @@ Checks run without a network by default. If they need dependencies, keep them in
 ## Limits
 
 - The box is bubblewrap on your kernel, not a virtual machine. A kernel exploit gets out.
-- There is no limit on memory, disk or processes yet. Give a job only to an agent you would let use your electricity.
+- Each command gets 2048 MB of memory, `/tmp` included, and 512 processes. Change them with `WAZZAN_MEMORY_MB` and `WAZZAN_PROCESSES`.
+- Disk has no quota per job. A command is killed when the host has less than 2048 MB free, or what you set in `WAZZAN_DISK_FLOOR_MB`.
+- Some systems, Ubuntu 24.04 among them, may block the box for normal users. `wazzan init` tests it and prints the reason.
 - With `network` on, the agent can send out whatever is in the job's copy of your repository.
 - Protect the tests you rely on. Checks are only as good as you write them.
 - The server cannot wake an agent. The agent comes when you ask it or on its own schedule.

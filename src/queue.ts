@@ -9,9 +9,9 @@
  */
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { type Mount, type RunResult, run } from "./sandbox";
+import { type Limits, type Mount, type RunResult, run } from "./sandbox";
 
 export type Spec = {
 	title: string;
@@ -73,8 +73,9 @@ function hostGit(...args: string[]): string {
 export class Queue {
 	readonly db: Database;
 	private checking: Promise<unknown> = Promise.resolve();
+	private readonly busy = new Set<string>();
 
-	constructor(readonly home: string, readonly options: { autoCheck?: boolean; toolchains?: string[]; checkTimeoutMs?: number } = {}) {
+	constructor(readonly home: string, readonly options: { autoCheck?: boolean; toolchains?: string[]; checkTimeoutMs?: number; limits?: Partial<Limits> } = {}) {
 		mkdirSync(join(home, "jobs"), { recursive: true, mode: 0o700 });
 		this.db = new Database(join(home, "queue.db"));
 		this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000;");
@@ -146,6 +147,48 @@ export class Queue {
 		this.log(id, "owner", `review.${verdict}`, { why, lesson });
 	}
 
+	/** The delivered commit against the one it started from, read inside a box. */
+	async diff(id: string): Promise<string> {
+		const { r, commit } = this.delivered(id);
+		const max = 2_000_000;
+		const out = await run(
+			`git clone -q --no-hardlinks /box/work /tmp/c && git -C /tmp/c diff --no-ext-diff --no-textconv --stat --patch ${r.base_sha} ${commit}`,
+			{ mounts: [{ host: this.box(id), guest: "/box" }], cwd: "/", limits: this.options.limits, maxOutput: max });
+		if (out.exit !== 0) throw new Refused(`the diff could not be read: ${out.output.slice(-300)}`);
+		if (out.output.length >= max) throw new Refused("the diff is over 2 MB. Accept nothing you cannot read: send it back in smaller parts.");
+		return out.output;
+	}
+
+	/** Bring an accepted commit into the owner's repository as branch job/<id>. Nothing is merged. */
+	async fetch(id: string): Promise<string> {
+		const { r, commit } = this.delivered(id);
+		if (r.state !== "accepted") throw new Refused(`${id} is "${r.state}". Only accepted work is fetched.`);
+		const out = join(this.home, "jobs", id, "out");
+		rmSync(out, { recursive: true, force: true });
+		mkdirSync(out);
+		const branch = `refs/heads/job/${id}`;
+		// Host git never opens the agent's repository: a box packs the commit, and the host reads only the pack.
+		const packed = await run(
+			`git clone -q --no-hardlinks /box/work /tmp/c && cd /tmp/c && git checkout -q --detach ${commit} && git update-ref ${branch} ${commit} && git bundle create -q /out/job.bundle ${r.base_sha}..${branch}`,
+			{ mounts: [{ host: this.box(id), guest: "/box" }, { host: out, guest: "/out", write: true }], cwd: "/", limits: this.options.limits });
+		const bundle = join(out, "job.bundle");
+		if (packed.exit !== 0 || !existsSync(bundle) || !lstatSync(bundle).isFile()) throw new Refused(`the commit could not be packed: ${packed.output.slice(-300)}`);
+		const repo = resolve((JSON.parse(r.spec) as Spec).repo as string);
+		hostGit("-C", repo, "-c", "fetch.fsckObjects=true", "fetch", "-q", "--no-tags", bundle, `${branch}:${branch}`);
+		const got = hostGit("-C", repo, "rev-parse", branch);
+		if (got !== commit) throw new Refused(`the branch holds ${got}, not the accepted ${commit}`);
+		rmSync(out, { recursive: true, force: true });
+		this.log(id, "owner", "fetch", { commit });
+		return `job/${id}`;
+	}
+
+	private delivered(id: string): { r: Row; commit: string } {
+		const r = this.job(id);
+		const commit = r.delivery ? (JSON.parse(r.delivery) as Delivery).commit : undefined;
+		if (r.kind !== "build" || !commit) throw new Refused(`${id} has no delivered commit`);
+		return { r, commit };
+	}
+
 	// ── agent ──────────────────────────────────────────────────────────────────
 
 	take(): string {
@@ -201,13 +244,24 @@ export class Queue {
 		const s = JSON.parse(r.spec) as Spec;
 		return run(command, {
 			mounts: [{ host: this.box(r.id), guest: "/job", write: true }],
-			cwd: "/job", network: s.network, toolchains: this.options.toolchains, timeoutMs,
+			cwd: "/job", network: s.network, toolchains: this.options.toolchains, limits: this.options.limits, timeoutMs,
 		});
+	}
+
+	/** The limits are per command, so a job runs one at a time. It also keeps the box still during a delivery. */
+	private async alone<T>(job: string, work: () => Promise<T>): Promise<T> {
+		if (this.busy.has(job)) throw new Refused("a command is still running in this job. Wait for it, then try again.");
+		this.busy.add(job);
+		try {
+			return await work();
+		} finally {
+			this.busy.delete(job);
+		}
 	}
 
 	async exec(job: string, lease: string, command: string, timeoutS = 120): Promise<RunResult> {
 		const r = this.held(job, lease);
-		const result = await this.inBox(r, command, Math.min(Math.max(timeoutS, 1), 600) * 1000);
+		const result = await this.alone(job, () => this.inBox(r, command, Math.min(Math.max(timeoutS, 1), 600) * 1000));
 		this.log(job, "agent", "exec", { command: command.slice(0, 500), exit: result.exit });
 		return result;
 	}
@@ -218,7 +272,11 @@ export class Queue {
 		this.log(job, "agent", "note", { note: note.trim().slice(0, 1000) });
 	}
 
-	async deliver(d: Delivery): Promise<string> {
+	deliver(d: Delivery): Promise<string> {
+		return this.alone(d.job, () => this.handIn(d));
+	}
+
+	private async handIn(d: Delivery): Promise<string> {
 		const r = this.held(d.job, d.lease);
 		const missing = await this.inspect(r, d);
 		if (missing.length) {
@@ -303,12 +361,12 @@ export class Queue {
 			r.kind === "build"
 				? `git clone -q --no-hardlinks /box/work /job/work && git -C /job/work checkout -q --detach ${commit}`
 				: "mkdir /job/work && cp /box/REPORT.md /job/work/ && cp -r /box/evidence /job/work/",
-			{ mounts, cwd: "/job" });
+			{ mounts, cwd: "/job", limits: this.options.limits });
 		const results: CheckResult[] = [];
 		if (setup.exit !== 0) results.push({ cmd: "prepare a clean copy of the delivery", ...setup });
 		else for (const cmd of s.checks) {
 			const done = await run(cmd, {
-				mounts: [mounts[1] as Mount], cwd: "/job/work", network: s.network, toolchains: this.options.toolchains,
+				mounts: [mounts[1] as Mount], cwd: "/job/work", network: s.network, toolchains: this.options.toolchains, limits: this.options.limits,
 				timeoutMs: this.options.checkTimeoutMs ?? 900_000, maxOutput: 4_000,
 			});
 			results.push({ cmd, ...done });

@@ -1,0 +1,21 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: oven-sh/setup-bun@v2.2.0
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      # Root, because the runner has no user session for systemd-run and may block the box for normal users.
+      - run: sudo env "PATH=$PATH" bun test
+      - run: python3 site/build.py
