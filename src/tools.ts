@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { defineTool, type ToolDef } from "./mcp/define-tool";
 import { type McpTextContent, text } from "./mcp/helpers";
+import { type Principal, profiles } from "./mcp/oauth";
 import { type Agent, type Queue, Refused } from "./queue";
 
 export const INSTRUCTIONS = [
@@ -20,6 +21,19 @@ const answer = async (work: () => Promise<string> | string): Promise<McpTextCont
 		return { ...text("ERROR: the server failed on this call. The job is still yours; try once more."), isError: true };
 	}
 };
+
+/** Who a caller is. Read again on every call; a name missing from the access file gets no project at all. */
+export function agentFor(principal: Principal): Agent {
+	if (principal.kind === "master") return { name: "master", projects: () => undefined };
+	const label = principal.label;
+	return {
+		name: label,
+		projects: () => {
+			const profile = profiles.get(label);
+			return profile ? profile.projects : [];
+		},
+	};
+}
 
 const hold = { job: z.string().describe("job id from take"), lease: z.string().describe("lease from take") };
 

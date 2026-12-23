@@ -86,7 +86,9 @@ export class Queue {
 		this.db.exec("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=10000;");
 		this.db.exec(SCHEMA);
 		// A home made before agents had names has no such column. Its jobs keep working.
-		if (!this.db.query<{ name: string }, []>("PRAGMA table_info(jobs)").all().some((c) => c.name === "agent")) this.db.exec("ALTER TABLE jobs ADD COLUMN agent TEXT");
+		this.db.transaction(() => {
+			if (!this.db.query<{ name: string }, []>("PRAGMA table_info(jobs)").all().some((c) => c.name === "agent")) this.db.exec("ALTER TABLE jobs ADD COLUMN agent TEXT");
+		}).immediate();
 	}
 
 	private log(job: string, who: "owner" | "agent" | "system", kind: string, data: Record<string, unknown> = {}): void {

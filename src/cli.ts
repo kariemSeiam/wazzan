@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { generateAccessCode, hashCode, profiles } from "./mcp/oauth";
+import { generateAccessCode, hashCode } from "./mcp/oauth";
 import { type CheckResult, Queue, Refused, type Spec } from "./queue";
 import { LIMITS, sandboxProblem } from "./sandbox";
 
@@ -133,12 +133,9 @@ async function main([command, ...args]: string[]): Promise<void> {
 			process.env.MCP_ISSUER = flag(args, "--url") ?? `http://127.0.0.1:${port}`;
 			for (const c of queue.resume()) c.catch((e) => process.stderr.write(`[queue] ${e}\n`));
 			// Loaded only here: the MCP packages are slow to start and no other command needs them.
-			const [{ serveMcp }, { INSTRUCTIONS, makeTools }] = await Promise.all([import("./mcp/serve"), import("./tools")]);
+			const [{ serveMcp }, { INSTRUCTIONS, agentFor, makeTools }] = await Promise.all([import("./mcp/serve"), import("./tools")]);
 			await serveMcp({
-				name: "wazzan", version: "0.0.0", instructions: INSTRUCTIONS, tools: (principal) => makeTools(queue, principal.kind === "master"
-					? { name: "master", projects: () => undefined }
-					: { name: principal.label, projects: () => profiles.get(principal.label)?.projects }),
-				
+				name: "wazzan", version: "0.0.0", instructions: INSTRUCTIONS, tools: (principal) => makeTools(queue, agentFor(principal)),
 				allowWrites: true, transport: { kind: "http", port, path: "/mcp" },
 			});
 			return;

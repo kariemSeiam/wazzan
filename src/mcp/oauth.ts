@@ -195,9 +195,10 @@ export function codeId(hash: string): string {
 
 /**
  * Profiles live in a JSON file: {"profiles": {"<label>": {"hash": "<sha256>",
- * "note": "...", "projects": ["a", "b"]}}}. A
- * projects list that is not an array of non-empty strings makes the profile invalid. Re-read whenever the file changes, so adding or revoking a
- * person needs no restart. Missing or unreadable file = no profiles = closed.
+ * "note": "...", "projects": ["a", "b"]}}}. A projects list that is not an
+ * array of non-empty strings makes the profile invalid. Re-read whenever the
+ * file changes, so adding or revoking a person needs no restart. Missing or
+ * unreadable file = no profiles = closed.
  */
 export class ProfileStore {
 	private stamp = "";
