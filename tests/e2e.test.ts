@@ -24,7 +24,7 @@ beforeAll(async () => {
 		await Bun.sleep(100);
 	}
 	throw new Error("the server did not start");
-}}, 60_000);
+}, 60_000);
 afterAll(() => { server?.kill(); rmSync(root, { recursive: true, force: true }); });
 
 test("the queue is closed without a token", async () => {
