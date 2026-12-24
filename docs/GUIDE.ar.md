@@ -85,10 +85,14 @@ wazzan connect my-agent
 من غير تحديد، الـ agent بياخد شغل من كل المشاريع. علشان تحصره في مشاريع معينة:
 
 ```bash
-wazzan connect my-agent --projects shop,bank   # المشاريع دي بس
-wazzan connect my-agent                        # كود جديد، ونفس المشاريع
-wazzan connect my-agent --projects '*'         # كل المشاريع تاني
-wazzan disconnect my-agent                     # شيل الـ agent
+# المشاريع دي بس
+wazzan connect my-agent --projects shop,bank
+# كود جديد، ونفس المشاريع
+wazzan connect my-agent
+# كل المشاريع تاني
+wazzan connect my-agent --projects '*'
+# شيل الـ agent
+wazzan disconnect my-agent
 ```
 
 لو عملت `connect` تاني بيطلع كود جديد والكود القديم بيبطل. القايمة بتتقري من جديد مع كل نداء، فمفيش restart، ولو الـ agent خسر مشروع مايقدرش يكمّل شغلانة فيه. ولو قايمة `projects` في `access.json` باظت (مش قايمة أسماء مش فاضية) الـ agent ده بيترفض خالص، ومبياخدش صلاحية أكتر. أمر `disconnect` بيشيل الـ agent وكوده والـ tokens بتاعته. و`master` هو اسم مفتاح السيرفر، فماينفعش تستخدمه.

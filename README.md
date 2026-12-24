@@ -88,10 +88,14 @@ Each agent has its own name and code. The name is written in the history of ever
 By default an agent takes jobs from every project. To limit it to some projects:
 
 ```bash
-wazzan connect my-agent --projects shop,bank   # only these projects
-wazzan connect my-agent                        # new code, same projects
-wazzan connect my-agent --projects '*'         # all projects again
-wazzan disconnect my-agent                     # remove the agent
+# only these projects
+wazzan connect my-agent --projects shop,bank
+# new code, same projects
+wazzan connect my-agent
+# all projects again
+wazzan connect my-agent --projects '*'
+# remove the agent
+wazzan disconnect my-agent
 ```
 
 Connecting again prints a new code and the old one stops working. The list is read again on every call, so a change needs no restart, and an agent that lost a project cannot go on with a job in it. If the `projects` list in `access.json` is damaged (not a list of non-empty names), that agent is rejected altogether rather than given more access. `disconnect` removes the agent, its code and its tokens. `master` is the name of the server key and cannot be used.
