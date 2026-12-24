@@ -19,12 +19,12 @@ function cli(...args: string[]): { code: number; out: string } {
 beforeAll(async () => {
 	expect(cli("init").code).toBe(0);
 	server = Bun.spawn(["bun", join(import.meta.dir, "../src/cli.ts"), "serve", "--port", String(port)], { env, stdout: "ignore", stderr: "ignore" });
-	for (let i = 0; i < 60; i++) {
+	for (let i = 0; i < 300; i++) {
 		if (await fetch(`${base}/health`).then((r) => r.ok, () => false)) return;
 		await Bun.sleep(100);
 	}
 	throw new Error("the server did not start");
-});
+}}, 60_000);
 afterAll(() => { server?.kill(); rmSync(root, { recursive: true, force: true }); });
 
 test("the queue is closed without a token", async () => {

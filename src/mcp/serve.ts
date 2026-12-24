@@ -215,7 +215,7 @@ async function startHttp(port: number, mcpPath: string, cfg: ServeConfig) {
 	process.stderr.write(`[mcp] oauth access profiles=${profiles.size()}\n`);
 	if (!hasKey) {
 		process.stderr.write(
-			`[mcp] ⚠️  MCP_API_KEY not set — endpoint is publicly accessible\n`,
+			`[mcp] MCP_API_KEY not set: nobody can get in\n`,
 		);
 	}
 }

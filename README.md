@@ -7,7 +7,7 @@
 Give a job to an agent that lives in the cloud. It works inside a sealed box on your machine, and your own checks decide whether the work passes.
 
 > [!NOTE]
-> Early software, Linux only. The full loop passes with a test MCP client. No cloud agent has finished a job through it yet.
+> Early software, Linux only. Claude Code finished a real job through it: names and projects for agents in this repository. The first delivery passed the checks, came back from review, and was fixed. No agent in the cloud has done it yet.
 
 ## The problem
 

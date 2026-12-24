@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { hashCode, mintToken, profiles } from "../src/mcp/oauth";
 import { serveMcp } from "../src/mcp/serve";
 import { Queue } from "../src/queue";
-import { makeTools } from "../src/tools";
+import { agentFor, makeTools } from "../src/tools";
 
 const root = mkdtempSync(join(tmpdir(), "wazzan-agents-"));
 const KEY = "k".repeat(64);
@@ -36,9 +36,7 @@ beforeAll(async () => {
 	access({});
 	await serveMcp({
 		name: "wazzan", version: "0", allowWrites: true, transport: { kind: "http", port: PORT, path: "/mcp" },
-		tools: (principal) => makeTools(q, principal.kind === "master"
-			? { name: "master", projects: () => undefined }
-			: { name: principal.label, projects: () => profiles.get(principal.label)?.projects }),
+		tools: (principal) => makeTools(q, agentFor(principal)),
 	});
 });
 beforeEach(() => { q = new Queue(join(root, `home${n++}`), { autoCheck: false }); });
@@ -85,6 +83,20 @@ test("losing a project stops the work in it", async () => {
 	const h = held(await alice("take"));
 	mine = ["bank"];
 	expect(await alice("note", { ...h, note: "going on" })).toStartWith("REFUSED");
+});
+
+test("a disconnected agent loses its job and gets no other", async () => {
+	add("shop");
+	const waiting = add("bank");
+	access({ eve: { hash: hashCode("E") } });
+	const eve = makeTools(q, agentFor({ kind: "profile", label: "eve" }));
+	const call = async (name: string, args = {}) => (await eve.find((t) => t.name === name)!.handler(args as never)).content[0]!.text;
+	const h = held(await call("take"));
+	access({});
+	expect(await call("note", { ...h, note: "still here" })).toStartWith("REFUSED");
+	expect(await call("take")).toStartWith("EMPTY");
+	expect(q.job(waiting).state).toBe("queued");
+	expect(q.take(agentFor({ kind: "master" }))).toContain(waiting);
 });
 
 test("a damaged projects list closes the door instead of opening it", () => {

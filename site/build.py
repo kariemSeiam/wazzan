@@ -55,7 +55,7 @@ T = {
         "limits_h": "Know this before you use it",
         "limits": [
             "It is early software and runs on Linux only.",
-            "The full loop passes with a test MCP client. No cloud agent has finished a job through it yet.",
+            "Claude Code finished a real job through it: names and projects for agents in this repository. The first delivery passed the checks, came back from review, and was fixed. No agent in the cloud has done it yet.",
             "The box is bubblewrap on your kernel, not a virtual machine.",
             "Memory and processes are capped for each command. Disk has no quota per job, only a floor your machine keeps free.",
             "The server cannot wake an agent. The agent comes when you ask it or on its own schedule.",
@@ -93,7 +93,7 @@ T = {
         "limits_h": "اعرف ده قبل ما تستخدمه",
         "limits": [
             "لسه في أوله، وشغال على Linux بس.",
-            "الدورة كلها نجحت مع MCP client للاختبار، لكن لسه مفيش agent في الـ cloud خلّص بيه شغلانة.",
+            "Claude Code خلّص بيه شغلانة حقيقية: أسماء الـ agents ومشاريعهم في المشروع ده نفسه. أول تسليم عدّى من الفحوصات، ورجع من المراجعة، واتصلّح. لسه مفيش agent في الـ cloud عملها.",
             "الصندوق معمول بـ bubblewrap على نفس الـ kernel بتاعك، مش جهاز وهمي.",
             "الرام والعمليات ليهم حد لكل أمر. المساحة ملهاش حصة لكل شغلانة، بس جهازك بيحتفظ بجزء فاضي.",
             "السيرفر ما يقدرش يصحّي الـ agent. هو بييجي لما تطلب منه أو في مواعيده.",
